@@ -342,8 +342,9 @@ A separate **`Cleanup workflow runs`** workflow runs on a monthly schedule and a
 
 | Version | Highlights |
 |---|---|
-| **v2.3.0** | Mirror fallback — automatic fallback to `hagezi-mirror.dnsbunker.org` on GitHub 404; `Last-Modified` header + `cmp`-based freshness detection; HTML directory listing parser for `--list-hagezi` during outages; `HAGEZI_MIRROR_BASE` env/config override |
+| **v2.3.2** | Folder rename/rollback now uses ControlD's documented form-encoded `PUT` and keeps each folder's existing `do`/`status`; folder names are URL-encoded; rename aborts cleanly if the group isn't found; rename reuses the already-fetched groups list (one less API call per folder); mirror fallback now triggers on any failed primary download (403, 429, 5xx, connection errors), not just 404 |
 | **v2.3.1** | `_OLD` backup name truncation — ensures atomic swap backup names never exceed ControlD's 32-character group name limit |
+| **v2.3.0** | Mirror fallback — automatic fallback to `hagezi-mirror.dnsbunker.org` on GitHub 404; `Last-Modified` header + `cmp`-based freshness detection; HTML directory listing parser for `--list-hagezi` during outages; `HAGEZI_MIRROR_BASE` env/config override |
 | **v2.2.6** | Authenticated raw GitHub downloads using `GITHUB_TOKEN` to avoid rate limits (HTTP 429); automated workflow-run cleanup |
 | **v2.2.5** | `--check-updates` no longer advances the change-detection baseline (same-count upstream updates were skipped by the sync job); interrupted swaps detected via leftover `_OLD` groups in both skip-validation and drift detection; signal traps exit cleanly |
 | **v2.2.4** | ControlD drift detection in `--check-updates`; `--no-cache` forces sync in check mode; `CONTROLD_API_TOKEN` required in check job |
