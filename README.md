@@ -171,7 +171,7 @@ Tesla = ["Badware Hoster", "My Custom List"]
 ```text
 ./sync-hagezi.sh [OPTIONS]
  --config FILE      Use a custom configuration file (default: config.toml)
- --dry-run          Preview changes without modifying ControlD
+ --dry-run          Preview changes without modifying ControlD (does not write the cache)
  --profile NAME     Sync only one profile
  --list-hagezi      List available HaGeZi folders (ready for config.toml)
  --last-updated     Show the last updated date for configured folders and exit
@@ -180,6 +180,8 @@ Tesla = ["Badware Hoster", "My Custom List"]
  --no-freshness     Skip the upstream freshness report at end of sync
  --no-cache         Ignore persistent cache, always download fresh lists.
                     Also forces sync in --check-updates mode.
+ --update-cache     Let --dry-run write the persistent cache (for testing caching).
+                    Ignored with --check-updates and --no-cache.
  -h, --help         Show help
 ```
 
@@ -209,6 +211,9 @@ CONFIG_FILE=prod.toml ./sync-hagezi.sh
 
 # Force fresh download, bypass cache (debugging)
 ./sync-hagezi.sh --no-cache
+
+# Dry run that also saves the cache (for testing caching)
+./sync-hagezi.sh --dry-run --update-cache
 ```
 
 ---
@@ -321,15 +326,15 @@ A separate **`Cleanup workflow runs`** workflow runs on a monthly schedule and a
 10. **Large list support** — import payloads are written to a temp file and passed to curl as `@file.json`, bypassing `ARG_MAX`.
 11. **State consistency** — after every `sync_folder` call, the profile's group state is refreshed to prevent cascade desync.
 12. **Name canonicalization** — the config key (friendly name) is used as the canonical ControlD group name, ensuring skip logic, validation lookups, and `_OLD` cleanup all reference the same name.
-13. **Cache commit timing** — the persistent cache (the change-detection baseline) advances only during real sync runs, never during `--check-updates`. If any import fails, the folder's cache entry is invalidated at the end of the run so the next check re-detects the change.
+13. **Cache commit timing** — the persistent cache (the change-detection baseline) advances only during real sync runs, never during `--check-updates` or `--dry-run` (unless you explicitly pass `--update-cache` to test caching). If any import fails, the folder's cache entry is invalidated at the end of the run so the next check re-detects the change.
 14. **Schema validation** — every downloaded JSON is checked for expected schema (`group.group` string + `rules` array). Invalid payloads fail early.
 15. **Stable-count validation** — for large lists or server-side deduplication, the script accepts a stable rule count (unchanged across multiple polls) even if it doesn't exactly match the source. This prevents infinite delete/import loops.
 16. **Concurrency protection** — CI uses a `concurrency` group to prevent interleaved runs from deleting each other's `_OLD` backup groups.
 17. **ControlD drift detection (v2.2.4)** — `--check-updates` now queries live ControlD state to verify group existence. Missing groups and leftover `_OLD` backup groups (interrupted swaps, v2.2.5+) are flagged as drift. Backup names are truncated to stay within ControlD's 32-character limit (v2.3.1+). Rule-count mismatch is intentionally **not** checked here because ControlD deduplicates across folders, causing expected count drops that must not trigger re-sync loops.
-18. **Mirror fallback** — if GitHub returns 404 or the API is unreachable, the script transparently falls back to `hagezi-mirror.dnsbunker.org` for downloads, freshness checks (`Last-Modified` header), and `--list-hagezi` (HTML directory listing parsing). Your GitHub token is never sent to the mirror.
+18. **Mirror fallback** — if GitHub returns any non-200 response (404, 403, 429, 5xx) or can't be reached, the script transparently falls back to `hagezi-mirror.dnsbunker.org` for downloads, freshness checks (`Last-Modified` header), and `--list-hagezi` (HTML directory listing parsing). Your GitHub token is never sent to the mirror.
 19. **Triple-tier freshness detection** — (1) GitHub commit API → (2) mirror `Last-Modified` header → (3) `cmp`-based detection (cache mtime if unchanged, "now" if changed or no cache). Works even when both GitHub and mirror headers are down.
 20. Freshness timestamps are parsed with **pure jq** (`fromdateiso8601`) — identical behavior on Linux, macOS, and Termux without platform-specific `date` binaries.
-21. **I/O-friendly API calls** — reusable temp files in the retry loop eliminate `mktemp` churn on SD cards and slow storage.
+21. **I/O-friendly API calls** — API response and header files are kept in a single work directory, reused across retries (no `mktemp` per call), and removed automatically on exit.
 22. In GitHub Actions, generates a **markdown summary** on the workflow run page with sync results and upstream freshness.
 
 > **Note on caching:** GitHub raw URLs do not support HTTP conditional requests (If-Modified-Since / ETag). The full payload is always downloaded. The cache saves ControlD API work, not bandwidth. For GitHub Actions, `actions/cache` persists the cache directory between runs.
@@ -342,6 +347,7 @@ A separate **`Cleanup workflow runs`** workflow runs on a monthly schedule and a
 
 | Version | Highlights |
 |---|---|
+| **v2.3.3** | `--dry-run` no longer writes to the persistent cache by default, so it can't move the change-detection baseline; new `--update-cache` flag lets a dry run write the cache for testing (ignored with `--check-updates` / `--no-cache`); dry-run output now says "Would rename" instead of claiming a rename happened |
 | **v2.3.2** | Folder rename/rollback now uses ControlD's documented form-encoded `PUT` and keeps each folder's existing `do`/`status`; folder names are URL-encoded; rename aborts cleanly if the group isn't found; rename reuses the already-fetched groups list (one less API call per folder); mirror fallback now triggers on any failed primary download (403, 429, 5xx, connection errors), not just 404 |
 | **v2.3.1** | `_OLD` backup name truncation — ensures atomic swap backup names never exceed ControlD's 32-character group name limit |
 | **v2.3.0** | Mirror fallback — automatic fallback to `hagezi-mirror.dnsbunker.org` on GitHub 404; `Last-Modified` header + `cmp`-based freshness detection; HTML directory listing parser for `--list-hagezi` during outages; `HAGEZI_MIRROR_BASE` env/config override |
@@ -373,7 +379,7 @@ It does **not** support:
 - Inline tables
 - Date/time types
 
-**Troubleshooting tip:** If your config parses incorrectly, simplify it. Use plain quoted strings, avoid nested quotes, and stick to single-line or simple multi-line arrays. When in doubt, run `./sync-hagezi.sh --dry-run` to validate parsing without making API calls.
+**Troubleshooting tip:** If your config parses incorrectly, simplify it. Use plain quoted strings, avoid nested quotes, and stick to single-line or simple multi-line arrays. When in doubt, run `./sync-hagezi.sh --dry-run` to validate parsing without modifying ControlD (it still makes read-only API calls to list your profiles and folders, so a valid token is required).
 
 </details>
 

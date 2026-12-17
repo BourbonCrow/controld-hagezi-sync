@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # ControlD HaGeZi Folder Auto-Sync
-# Version: 2.3.1
+# Version: 2.3.3
 # Description: Syncs HaGeZi DNS blocklist folders using atomic server-side swaps.
 # Requirements: bash 4.3+, curl, jq, cmp
 # =============================================================================
@@ -9,7 +9,7 @@
 set -o pipefail
 shopt -s extglob
 
-VERSION="2.3.2"
+VERSION="2.3.3"
 
 # Bash version check
 if (( BASH_VERSINFO[0] < 4 )); then
@@ -41,6 +41,7 @@ declare -A HAGEZI_FOLDERS PROFILE_FOLDERS _TOML_VALS
 declare -A FOLDER_CHANGED FOLDER_FAILED
 
 DRY_RUN=false
+UPDATE_CACHE=false
 ACTION_LAST_UPDATED=false
 SHOW_FRESHNESS=true
 CHECK_UPDATES=false
@@ -579,7 +580,7 @@ download_folder_smart() {
     # cache (every run downloads fresh for the cmp). It must only advance
     # during a real sync run. If --check-updates wrote it, the sync job would
     # see "unchanged" and skip same-count upstream updates.
-    if [[ "$CHECK_UPDATES" == false ]]; then
+    if [[ "$CHECK_UPDATES" == false && ( "$DRY_RUN" == false || "$UPDATE_CACHE" == true ) ]]; then
         cp "$tmpfile" "$persistent"
     fi
     mv "$tmpfile" "$cachefile"
@@ -697,6 +698,7 @@ Options:
   --check-updates    Check if upstream folders changed, exit 0 if yes, 1 if no
   --no-freshness     Skip the upstream freshness report at end of sync
   --no-cache         Ignore persistent cache, always download fresh lists
+  --update-cache     Let --dry-run write the persistent cache (for testing caching)
   -h, --help         Show this help message and exit
 
 Environment:
@@ -714,6 +716,7 @@ Examples:
   ./sync-hagezi.sh                    # Sync all profiles
   ./sync-hagezi.sh --profile Tesla    # Sync only Tesla
   ./sync-hagezi.sh --dry-run          # Preview all changes
+  ./sync-hagezi.sh --dry-run --update-cache # Dry run that also saves the cache (testing)
   ./sync-hagezi.sh --list-hagezi      # List available HaGeZi sources
   ./sync-hagezi.sh --last-updated     # Check upstream updates for your rules
   ./sync-hagezi.sh --no-cache         # Force fresh download (debug)
@@ -724,17 +727,27 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --dry-run) DRY_RUN=true; shift ;;
+            --no-cache) NO_CACHE=true; shift ;;
             --profile) [[ -z "${2:-}" ]] && { log "ERROR: --profile requires a profile name"; exit 1; }; TARGET_PROFILE="$2"; shift 2 ;;
             --config) [[ -z "${2:-}" ]] && { log "ERROR: --config requires a file path"; exit 1; }; CONFIG_FILE="$2"; shift 2 ;;
             --list-hagezi) check_deps; list_hagezi; exit 0 ;;
             --last-updated) ACTION_LAST_UPDATED=true; shift ;;
             --no-freshness) SHOW_FRESHNESS=false; shift ;;
             --check-updates) CHECK_UPDATES=true; shift ;;
-            --no-cache) NO_CACHE=true; shift ;;
+            --update-cache) UPDATE_CACHE=true; shift ;;
             -h|--help|-help) show_help; exit 0 ;;
             *) log "FATAL: Unknown argument: $1"; exit 1 ;;
         esac
     done
+
+    if [[ "$UPDATE_CACHE" == true && "$DRY_RUN" == true \
+          && "$CHECK_UPDATES" == false && "$NO_CACHE" == false ]]; then
+        log "WARN: --update-cache: this dry run WILL advance the cache baseline."
+    fi
+    if [[ "$UPDATE_CACHE" == true && ( "$CHECK_UPDATES" == true || "$NO_CACHE" == true ) ]]; then
+        log "WARN: --update-cache is ignored with --check-updates / --no-cache."
+    fi
+
 }
 
 profile_exists() {
@@ -986,7 +999,11 @@ sync_folder() {
 
     # Step 1: Rename existing to _OLD
     if [[ -n "$existing_pk" && "$existing_pk" != "null" ]]; then
-        log "  Renaming existing group to '$old_name'..."
+        if [[ "$DRY_RUN" == true ]]; then
+            log "  [DRY-RUN] Would rename existing group to '$old_name'"
+        else
+            log "  Renaming existing group to '$old_name'..."
+        fi
         if [[ "$DRY_RUN" == false ]]; then
             if ! rename_group "$pid" "$existing_pk" "$old_name" "$groups_json"; then
                 log "  ERROR: Failed to rename existing group. Aborting."
