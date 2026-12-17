@@ -1,11 +1,11 @@
 #  ControlD HaGeZi Sync
 
-[![GitHub stars](https://img.shields.io/github/stars/0x11DFE/controld-hagezi-sync?style=flat-square)](https://github.com/0x11DFE/controld-hagezi-sync/stargazers)
-[![License](https://img.shields.io/github/license/0x11DFE/controld-hagezi-sync?style=flat-square)](https://github.com/0x11DFE/controld-hagezi-sync/blob/main/LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/BourbonCrow/controld-hagezi-sync?style=flat-square)](https://github.com/BourbonCrow/controld-hagezi-sync/stargazers)
+[![License](https://img.shields.io/github/license/BourbonCrow/controld-hagezi-sync?style=flat-square)](https://github.com/BourbonCrow/controld-hagezi-sync/blob/main/LICENSE)
 [![Language](https://img.shields.io/badge/language-Bash-4EAA25?style=flat-square&logo=gnu-bash)](https://www.gnu.org/software/bash/)
-[![GitHub Actions](https://img.shields.io/github/actions/workflow/status/0x11DFE/controld-hagezi-sync/sync.yml?style=flat-square&label=CI)](https://github.com/0x11DFE/controld-hagezi-sync/actions/workflows/sync.yml)
-[![Last Commit](https://img.shields.io/github/last-commit/0x11DFE/controld-hagezi-sync?style=flat-square)](https://github.com/0x11DFE/controld-hagezi-sync/commits/main)
-[![Issues](https://img.shields.io/github/issues/0x11DFE/controld-hagezi-sync?style=flat-square)](https://github.com/0x11DFE/controld-hagezi-sync/issues)
+[![GitHub Actions](https://img.shields.io/github/actions/workflow/status/BourbonCrow/controld-hagezi-sync/sync.yml?style=flat-square&label=CI)](https://github.com/BourbonCrow/controld-hagezi-sync/actions/workflows/sync.yml)
+[![Last Commit](https://img.shields.io/github/last-commit/BourbonCrow/controld-hagezi-sync?style=flat-square)](https://github.com/BourbonCrow/controld-hagezi-sync/commits/main)
+[![Issues](https://img.shields.io/github/issues/BourbonCrow/controld-hagezi-sync?style=flat-square)](https://github.com/BourbonCrow/controld-hagezi-sync/issues)
 
 > **Zero-dependency Bash with TOML power.** Atomic server-side swaps, human-readable profile names, robust rollbacks, post-import validation, and **ControlD drift detection**.
 
@@ -30,13 +30,6 @@ Automatically sync HaGeZi DNS blocklists to your ControlD profiles via the Contr
 | **GitHub Actions summary + Local experience** | ✅ Rich markdown (freshness, rule counts) + Excellent CLI | ⚠️ Basic logs + Good Python script | ⚠️ Good (counts) + Good (binary/Makefile) | ❌ Minimal + Container/CLI-focused |
 
 **Bottom line:** If you want a lightweight, transparent script where you can define *different* blocklists for *different* family members or devices using plain profile names -- and preview changes before they go live -- with automatic resilience against GitHub outages -- this is the one.
-
-## Star History
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="star-history-dark.svg">
-  <img alt="Star history" src="star-history.svg">
-</picture>
 
 ---
 
@@ -404,7 +397,7 @@ I have a strong Bash background (including previous projects like [PixelProps](h
 
 **⭐ If this tool saves you time, please star the repo!** It really helps with visibility.
 
-Found a bug or have a feature request? [Open an issue](https://github.com/0x11DFE/controld-hagezi-sync/issues/new) — contributions welcome.
+Found a bug or have a feature request? [Open an issue](https://github.com/BourbonCrow/controld-hagezi-sync/issues/new) — contributions welcome.
 
 ---
 
