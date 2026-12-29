@@ -336,6 +336,7 @@ A separate **`Cleanup workflow runs`** workflow runs on a monthly schedule and a
 
 | Version | Highlights |
 |---|---|
+| **v2.3.3** | Interrupted swaps no longer delete the only remaining `_OLD` backup before importing; change-detection baseline is saved only after a successful full sync (`--dry-run` and `--profile` no longer advance it); empty quoted config values such as `api_token = ""` are parsed as empty |
 | **v2.3.2** | Folder rename/rollback now uses ControlD's documented form-encoded `PUT` and keeps each folder's existing `do`/`status`; folder names are URL-encoded; rename aborts cleanly if the group isn't found; rename reuses the already-fetched groups list (one less API call per folder); mirror fallback now triggers on any failed primary download (403, 429, 5xx, connection errors), not just 404; API calls now retry with backoff on connection failures and timeouts (GET/PUT/DELETE only; rollback now deletes a stray half-imported folder before restoring the original, so a timed-out import no longer blocks the restore; freshness report no longer fetches every folder twice on local runs |
 | **v2.3.1** | `_OLD` backup name truncation — ensures atomic swap backup names never exceed ControlD's 32-character group name limit |
 | **v2.3.0** | Mirror fallback — automatic fallback to `hagezi-mirror.dnsbunker.org` on GitHub 404; `Last-Modified` header + `cmp`-based freshness detection; HTML directory listing parser for `--list-hagezi` during outages; `HAGEZI_MIRROR_BASE` env/config override |

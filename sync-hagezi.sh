@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # ControlD HaGeZi Folder Auto-Sync
-# Version: 2.3.1
+# Version: 2.3.3
 # Description: Syncs HaGeZi DNS blocklist folders using atomic server-side swaps.
 # Requirements: bash 4.3+, curl, jq, cmp
 # =============================================================================
@@ -9,12 +9,12 @@
 set -o pipefail
 shopt -s extglob
 
-VERSION="2.3.2"
+VERSION="2.3.3"
 
 # Bash version check
 if (( BASH_VERSINFO[0] < 4 )); then
     printf "[ERROR] bash 4.0+ required (found %d.%d)\n" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}" >&2
-    exit 1
+    exit 2
 fi
 
 # ---------------------------------------------------------------------------
@@ -228,7 +228,7 @@ parse_toml() {
             continue
         fi
 
-        if [[ "$raw_val" == '"'?*'"' ]]; then
+        if [[ ${#raw_val} -ge 2 && "$raw_val" == '"'*'"' ]]; then
             val="${raw_val#\"}"
             val="${val%\"}"
         else
@@ -269,7 +269,7 @@ load_config() {
 
     if [[ ! -f "$cfg" ]]; then
         [[ -f "${cfg}.example" ]] && { log "WARN: $cfg not found, falling back to ${cfg}.example"; cfg="${cfg}.example"; } \
-        || { log "ERROR: Configuration file not found: $cfg"; exit 1; }
+        || { log "ERROR: Configuration file not found: $cfg"; exit 2; }
     fi
 
     parse_toml "$cfg"
@@ -285,7 +285,7 @@ load_config() {
     [[ -n "$cfg_mirror" ]] && MIRROR_BASE="$cfg_mirror"
 
     readarray -t PROFILE_NAMES <<< "$(toml_get_array "profiles" "names")"
-    [[ ${#PROFILE_NAMES[@]} -eq 0 || -z "${PROFILE_NAMES[0]}" ]] && { log "ERROR: No profiles configured in $cfg"; exit 1; }
+    [[ ${#PROFILE_NAMES[@]} -eq 0 || -z "${PROFILE_NAMES[0]}" ]] && { log "ERROR: No profiles configured in $cfg"; exit 2; }
 
     HAGEZI_FOLDERS=(); PROFILE_FOLDERS=()
     local key
@@ -294,8 +294,8 @@ load_config() {
         [[ "$key" == profile_folders\|* ]] && PROFILE_FOLDERS["${key#profile_folders\|}"]="${_TOML_VALS[$key]}"
     done
 
-    [[ ${#HAGEZI_FOLDERS[@]} -eq 0 ]] && { log "ERROR: No folders configured in $cfg"; exit 1; }
-    [[ ${#PROFILE_FOLDERS[@]} -eq 0 ]] && { log "ERROR: No profile_folders mappings in $cfg"; exit 1; }
+    [[ ${#HAGEZI_FOLDERS[@]} -eq 0 ]] && { log "ERROR: No folders configured in $cfg"; exit 2; }
+    [[ ${#PROFILE_FOLDERS[@]} -eq 0 ]] && { log "ERROR: No profile_folders mappings in $cfg"; exit 2; }
 }
 
 validate_config() {
@@ -329,7 +329,7 @@ validate_config() {
         done
     done
 
-    [[ "$has_errors" -ne 0 ]] && { log "FATAL: Configuration validation failed"; exit 1; }
+    [[ "$has_errors" -ne 0 ]] && { log "FATAL: Configuration validation failed"; exit 2; }
 }
 
 check_deps() {
@@ -337,7 +337,7 @@ check_deps() {
     command -v curl &>/dev/null || missing+=("curl")
     command -v jq   &>/dev/null || missing+=("jq")
     command -v cmp  &>/dev/null || missing+=("cmp")
-    [[ ${#missing[@]} -gt 0 ]] && { log "ERROR: Missing dependencies: ${missing[*]}"; exit 1; }
+    [[ ${#missing[@]} -gt 0 ]] && { log "ERROR: Missing dependencies: ${missing[*]}"; exit 2; }
 
     if ! jq -e 'fromdateiso8601' >/dev/null 2>&1 <<< '"1970-01-01T00:00:00Z"'; then
         log "WARN: jq version lacks fromdateiso8601 (requires 1.6+). Using 'date' command fallback."
@@ -579,13 +579,7 @@ download_folder_smart() {
         return 2
     fi
 
-    # The persistent cache is the change-detection baseline, not a download
-    # cache (every run downloads fresh for the cmp). It must only advance
-    # during a real sync run. If --check-updates wrote it, the sync job would
-    # see "unchanged" and skip same-count upstream updates.
-    if [[ "$CHECK_UPDATES" == false ]]; then
-        cp "$tmpfile" "$persistent"
-    fi
+    # The baseline is saved at the end of main, after a successful sync
     mv "$tmpfile" "$cachefile"
     return 0
 }
@@ -730,15 +724,15 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --dry-run) DRY_RUN=true; shift ;;
-            --profile) [[ -z "${2:-}" ]] && { log "ERROR: --profile requires a profile name"; exit 1; }; TARGET_PROFILE="$2"; shift 2 ;;
-            --config) [[ -z "${2:-}" ]] && { log "ERROR: --config requires a file path"; exit 1; }; CONFIG_FILE="$2"; shift 2 ;;
+            --profile) [[ -z "${2:-}" ]] && { log "ERROR: --profile requires a profile name"; exit 2; }; TARGET_PROFILE="$2"; shift 2 ;;
+            --config) [[ -z "${2:-}" ]] && { log "ERROR: --config requires a file path"; exit 2; }; CONFIG_FILE="$2"; shift 2 ;;
             --list-hagezi) check_deps; list_hagezi; exit 0 ;;
             --last-updated) ACTION_LAST_UPDATED=true; shift ;;
             --no-freshness) SHOW_FRESHNESS=false; shift ;;
             --check-updates) CHECK_UPDATES=true; shift ;;
             --no-cache) NO_CACHE=true; shift ;;
             -h|--help|-help) show_help; exit 0 ;;
-            *) log "FATAL: Unknown argument: $1"; exit 1 ;;
+            *) log "FATAL: Unknown argument: $1"; exit 2 ;;
         esac
     done
 }
@@ -1049,11 +1043,11 @@ main() {
     if [[ -n "$TARGET_PROFILE" ]]; then
         if ! profile_exists "$TARGET_PROFILE"; then
             log "ERROR: Profile '$TARGET_PROFILE' not found"
-            exit 1
+            exit 2
         fi
     fi
 
-    [[ -z "$API_TOKEN" ]] && { log "ERROR: API token required."; exit 1; }
+    [[ -z "$API_TOKEN" ]] && { log "ERROR: API token required."; exit 2; }
 
     if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
         echo "::add-mask::$API_TOKEN"
@@ -1135,6 +1129,7 @@ main() {
         log "Checking ControlD state consistency..."
 
         local drift_found=false
+        local check_error=false
         local drift_pname drift_pid drift_groups_json drift_f
         local drift_cachefile drift_existing_pk
 
@@ -1144,10 +1139,12 @@ main() {
         for drift_pname in "${PROFILE_NAMES[@]}"; do
             [[ -n "$TARGET_PROFILE" && "$drift_pname" != "$TARGET_PROFILE" ]] && continue
 
-            drift_pid=$(find_profile_id "$ALL_PROFILES" "$drift_pname")
-            [[ -z "$drift_pid" || "$drift_pid" == "null" ]] && continue
+            if [[ -z "$drift_pid" || "$drift_pid" == "null" ]]; then
+                log "  ERROR: Profile '$drift_pname' not found"
+                check_error=true; continue
+            fi
 
-            drift_groups_json=$(get_profile_groups "$drift_pid") || continue
+            drift_groups_json=$(get_profile_groups "$drift_pid") || { check_error=true; continue; }
 
             local drift_folder_list="${PROFILE_FOLDERS[$drift_pname]}"
             [[ -z "$drift_folder_list" ]] && continue
@@ -1188,6 +1185,11 @@ main() {
             log "UPDATES AVAILABLE: ControlD state drift detected"
             echo "HAGEZI_UPDATES_AVAILABLE=true"
             exit 0
+        fi
+
+        if [[ "$check_error" == true || "$failed" -gt 0 ]]; then
+            log "ERROR: Update check incomplete"
+            exit 2
         fi
 
         log "No updates available"
@@ -1301,20 +1303,25 @@ main() {
     log "Sync Complete: $SUCCESS_COUNT succeeded, $FAILED_COUNT failed"
     log "========================================"
 
-    print_freshness_report
-
-    # Cache is written during download; on failure we invalidate so next run retries
-    if [[ "$CHECK_UPDATES" == false ]]; then
+    # Advance the baseline only after a full, real, successful sync
+    if [[ "$DRY_RUN" == false ]]; then
+        local src dst
         for fname in "${!HAGEZI_FOLDERS[@]}"; do
-            local dst="$SYNC_CACHE/$(safe_name "$fname").json"
+            src="$WORK_DIR/cache/$(safe_name "$fname").json"
+            dst="$SYNC_CACHE/$(safe_name "$fname").json"
             if [[ "${FOLDER_FAILED[$fname]}" == "1" ]]; then
                 rm -f "$dst"
                 log "  $fname: sync failed, cache invalidated"
+            elif [[ "$FAILED_COUNT" -eq 0 && -z "$TARGET_PROFILE" && -f "$src" ]]; then
+                cp "$src" "$dst"
             fi
         done
     fi
+
+    print_freshness_report
 
     exit $(( FAILED_COUNT > 0 ))
 }
 
 main "$@"
+
