@@ -9,7 +9,7 @@
 set -o pipefail
 shopt -s extglob
 
-VERSION="2.3.1"
+VERSION="2.3.2"
 
 # Bash version check
 if (( BASH_VERSINFO[0] < 4 )); then
@@ -98,16 +98,16 @@ old_name_for() {
 # ---------------------------------------------------------------------------
 
 api_call_with_retry() {
-    local method="$1" url="$2" data="${3:-}"
+    local method="$1" url="$2" data="${3:-}" ctype="${4:-application/json}"
     local retries=$API_RETRIES delay=$API_BACKOFF_BASE
     local code body retry_after
     local curl_opts=("--request" "$method" "--url" "$url" "--header" @"$AUTH_HDR_FILE" "--connect-timeout" "10" "--max-time" "300")
 
     if [[ -n "$data" ]]; then
         if [[ "$data" == @* ]]; then
-            curl_opts+=("--header" "content-type: application/json" "--data-binary" "$data")
+            curl_opts+=("--header" "content-type: $ctype" "--data-binary" "$data")
         else
-            curl_opts+=("--header" "content-type: application/json" "--data" "$data")
+            curl_opts+=("--header" "content-type: $ctype" "--data" "$data")
         fi
     fi
 
@@ -140,6 +140,10 @@ api_call_with_retry() {
             fi
         elif [[ "$code" == 5* ]]; then
             log "  WARN: Server error (HTTP $code), retrying in ${delay}s..."
+            sleep "$delay"
+            delay=$((delay * 2))
+        elif [[ "$code" == "000" && "$method" != "POST" ]]; then
+            log "  WARN: Connection failed (curl), retrying in ${delay}s..."
             sleep "$delay"
             delay=$((delay * 2))
         else
@@ -361,6 +365,36 @@ find_group_pk_by_name() {
     [[ "$count" -gt 1 ]] && log "  WARN: Multiple groups named '$2' found ($count copies), using first"
     head -n1 <<< "$pks"
 }
+rename_group() {
+    local pid="$1" pk="$2" new_name="$3" groups_json="${4:-}"
+    local do_val status_val enc payload
+
+    if [[ -z "$groups_json" ]]; then
+        groups_json=$(get_profile_groups "$pid") || return 1
+    fi
+
+    do_val=$(jq -r --arg pk "$pk" \
+        '.body.groups[] | select(.PK == ($pk | tonumber)) | .action.do // empty' \
+        <<< "$groups_json")
+    status_val=$(jq -r --arg pk "$pk" \
+        '.body.groups[] | select(.PK == ($pk | tonumber)) | .action.status // 1' \
+        <<< "$groups_json")
+
+    if [[ -z "$status_val" ]]; then
+        log "  ERROR: Group $pk not found in profile $pid groups list"
+        return 1
+    fi
+
+    enc=$(jq -rn --arg n "$new_name" '$n | @uri')
+
+    payload="name=${enc}&status=${status_val}"
+    if [[ -n "$do_val" ]]; then
+        payload+="&do=${do_val}"
+    fi
+
+    api_call_with_retry "PUT" "${API_BASE}/profiles/${pid}/groups/${pk}" \
+        "$payload" "application/x-www-form-urlencoded" >/dev/null
+}
 
 delete_group_by_pk() {
     [[ "$DRY_RUN" == true ]] && { log "  [DRY-RUN] Would delete folder (PK: $2)"; return 0; }
@@ -503,13 +537,14 @@ download_folder_smart() {
     if [[ "$url" == *"raw.githubusercontent.com"* && -n "${GITHUB_TOKEN:-}" ]]; then
         gh_headers=(-H "Authorization: token ${GITHUB_TOKEN}")
     fi
-    code=$(curl -sL --connect-timeout 10 --max-time 60 "${gh_headers[@]}" -o "$tmpfile" -w "%{http_code}" "$url")
+    code=$(curl -sL --connect-timeout 10 --max-time 60 "${gh_headers[@]}" -o "$tmpfile" -w "%{http_code}" "$url") || true
 
-    # Fallback to mirror on 404 from primary source
-    if [[ "$code" == "404" && "$url" != *"dnsbunker.org"* ]]; then
+    # Fallback to mirror on ANY non-200 from primary
+    # (404, 403, 429, 5xx, or 000 = connection/timeout failure)
+    if [[ "$code" != "200" && "$url" != *"dnsbunker.org"* ]]; then
         mirror_url=$(mirror_url_from_primary "$url")
-        log "  $fname: Primary returned 404, trying mirror..."
-        code=$(curl -sL --connect-timeout 10 --max-time 60 -o "$tmpfile" -w "%{http_code}" "$mirror_url")
+        log "  $fname: Primary returned HTTP $code, trying mirror..."
+        code=$(curl -sL --connect-timeout 10 --max-time 60 -o "$tmpfile" -w "%{http_code}" "$mirror_url") || true
     fi
 
     if [[ "$code" != "200" ]]; then
@@ -560,7 +595,9 @@ list_hagezi() {
     local api_url="https://api.github.com/repos/hagezi/dns-blocklists/contents/controld"
     local resp code body count
 
-    resp=$(curl -s --connect-timeout 10 --max-time 60 -w "\n%{http_code}" -H "Accept: application/vnd.github.v3+json" -H "User-Agent: controld-hagezi-sync/${VERSION}" "$api_url")
+    local gh_headers=(-H "Accept: application/vnd.github.v3+json" -H "User-Agent: controld-hagezi-sync/${VERSION}")
+    [[ -n "${GITHUB_TOKEN:-}" ]] && gh_headers+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+    resp=$(curl -s --connect-timeout 10 --max-time 60 -w "\n%{http_code}" "${gh_headers[@]}" "$api_url")
     code=$(tail -n1 <<< "$resp")
     body=$(sed '$d' <<< "$resp")
 
@@ -588,7 +625,7 @@ list_hagezi() {
     fi
 
     # Fallback to mirror directory listing
-    if [[ "$code" == "404" || "$code" == "403" ]]; then
+    if [[ "$code" != "200" ]]; then
         log "GitHub API unavailable (HTTP $code), trying mirror directory listing..."
         local mirror_resp mirror_code mirror_body
         mirror_resp=$(curl -sL --connect-timeout 10 --max-time 60 -w "\n%{http_code}" "${MIRROR_BASE}/")
@@ -739,19 +776,21 @@ summary_row() {
 print_freshness_report() {
     [[ "$SHOW_FRESHNESS" != true ]] && return
 
-    local epoch seconds_diff date_str fname result
-    local -a lines=()
+    local epoch seconds_diff date_str fname result p
+    local -a lines=() plain=()
 
     for fname in "${!HAGEZI_FOLDERS[@]}"; do
         result=$(hagezi_folder_epoch "$fname")
         if [[ -z "$result" ]]; then
             lines+=("| $fname | Failed |")
+            plain+=("  $fname: Failed")
             continue
         fi
         epoch="${result%%|*}"
         date_str="${result#*|}"
         seconds_diff=$(( $(date +%s) - epoch ))
         lines+=("| $fname | $(format_relative_time "$seconds_diff" true) ($(format_iso_date "$date_str")) |")
+        plain+=("  $fname: $(format_relative_time "$seconds_diff") ($(format_iso_date "$date_str"))")
     done
 
     if [[ -n "$SUMMARY_FILE" ]]; then
@@ -770,17 +809,7 @@ print_freshness_report() {
 
     log ""
     log "--- Upstream Freshness (GitHub) ---"
-    for fname in "${!HAGEZI_FOLDERS[@]}"; do
-        result=$(hagezi_folder_epoch "$fname")
-        if [[ -z "$result" ]]; then
-            log "  $fname: Failed"
-            continue
-        fi
-        epoch="${result%%|*}"
-        date_str="${result#*|}"
-        seconds_diff=$(( $(date +%s) - epoch ))
-        log "  $fname: $(format_relative_time "$seconds_diff") ($(format_iso_date "$date_str"))"
-    done
+    for p in "${plain[@]}"; do log "$p"; done
 }
 
 # ---------------------------------------------------------------------------
@@ -798,9 +827,7 @@ rollback_group() {
     fi
 
     if [[ -n "$existing_pk" && "$existing_pk" != "null" ]]; then
-        local rollback_payload
-        rollback_payload=$(jq -n --arg n "$name" '{"name": $n}')
-        if api_call_with_retry "PUT" "${API_BASE}/profiles/${pid}/groups/${existing_pk}" "$rollback_payload" >/dev/null; then
+        if rename_group "$pid" "$existing_pk" "$name"; then
             log "  Rollback complete. Restored original group."
             return 0
         else
@@ -957,11 +984,13 @@ sync_folder() {
 
     # Step 1: Rename existing to _OLD
     if [[ -n "$existing_pk" && "$existing_pk" != "null" ]]; then
-        log "  Renaming existing group to '$old_name'..."
+        if [[ "$DRY_RUN" == true ]]; then
+            log "  [DRY-RUN] Would rename existing group to '$old_name'"
+        else
+            log "  Renaming existing group to '$old_name'..."
+        fi
         if [[ "$DRY_RUN" == false ]]; then
-            local rename_payload
-            rename_payload=$(jq -n --arg n "$old_name" '{"name": $n}')
-            if ! api_call_with_retry "PUT" "${API_BASE}/profiles/${pid}/groups/${existing_pk}" "$rename_payload" >/dev/null; then
+            if ! rename_group "$pid" "$existing_pk" "$old_name" "$groups_json"; then
                 log "  ERROR: Failed to rename existing group. Aborting."
                 summary_row "$pname" "$fname" "❌ Rename Failed" "-"
                 return 1
