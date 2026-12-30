@@ -812,6 +812,13 @@ print_freshness_report() {
 
 rollback_group() {
     local pid="$1" existing_pk="$2" name="$3" new_pk="$4" old_name="$5"
+    local groups count
+
+    # A failed import returns no PK, so look up any half-imported group by name
+    if [[ -z "$new_pk" ]] && groups=$(get_profile_groups "$pid"); then
+        new_pk=$(find_group_pk_by_name "$groups" "$name")
+        [[ "$new_pk" == "$existing_pk" ]] && new_pk=""
+    fi
 
     if [[ -n "$new_pk" && "$new_pk" != "null" ]]; then
         log "  Deleting partially-imported group..."
@@ -823,6 +830,11 @@ rollback_group() {
     if [[ -n "$existing_pk" && "$existing_pk" != "null" ]]; then
         if rename_group "$pid" "$existing_pk" "$name"; then
             log "  Rollback complete. Restored original group."
+            if groups=$(get_profile_groups "$pid"); then
+                count=$(jq -r --arg pk "$existing_pk" \
+                    '.body.groups[] | select(.PK == ($pk | tonumber)) | .count' <<< "$groups")
+                log "  Restored '$name' has $count rules. If lower than usual, run the workflow with 'Force fresh download'."
+            fi
             return 0
         else
             log "  CRITICAL ERROR: Rollback failed. Group is stuck as '$old_name'."
@@ -831,6 +843,7 @@ rollback_group() {
     fi
     return 0
 }
+
 
 # ---------------------------------------------------------------------------
 # IMPORT WITH VALIDATION LOOP
