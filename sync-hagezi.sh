@@ -968,22 +968,31 @@ sync_folder() {
 
     existing_pk=$(find_group_pk_by_name "$groups_json" "$name")
 
-    # Check for stale _OLD group from a previous aborted run
-    local stale_old_pk
+    # Leftover _OLD from an aborted run: keep whichever copy has more rules
+    local stale_old_pk rename_needed=true
     stale_old_pk=$(find_group_pk_by_name "$groups_json" "$old_name")
-    if [[ -n "$stale_old_pk" && "$stale_old_pk" != "null" ]]; then
-        log "  Found stale '$old_name' from previous run, cleaning up..."
-        delete_group_by_pk "$pid" "$stale_old_pk" 2>/dev/null || true
+    if [[ -n "$stale_old_pk" ]]; then
+        if [[ -z "$existing_pk" ]] || jq -e --arg o "$stale_old_pk" --arg m "$existing_pk" \
+            'def c($pk): .body.groups[] | select(.PK == ($pk | tonumber)) | .count // 0; c($o) > c($m)' \
+            >/dev/null <<< "$groups_json"; then
+            log "  Keeping '$old_name' as the backup"
+            if [[ -n "$existing_pk" ]]; then
+                delete_group_by_pk "$pid" "$existing_pk" || return 1
+            fi
+            existing_pk="$stale_old_pk"
+            rename_needed=false
+        else
+            log "  Deleting stale '$old_name'..."
+            delete_group_by_pk "$pid" "$stale_old_pk" || return 1
+        fi
     fi
 
     # Step 1: Rename existing to _OLD
-    if [[ -n "$existing_pk" && "$existing_pk" != "null" ]]; then
+    if [[ "$rename_needed" == true && -n "$existing_pk" ]]; then
         if [[ "$DRY_RUN" == true ]]; then
             log "  [DRY-RUN] Would rename existing group to '$old_name'"
         else
             log "  Renaming existing group to '$old_name'..."
-        fi
-        if [[ "$DRY_RUN" == false ]]; then
             if ! rename_group "$pid" "$existing_pk" "$old_name" "$groups_json"; then
                 log "  ERROR: Failed to rename existing group. Aborting."
                 summary_row "$pname" "$fname" "❌ Rename Failed" "-"
@@ -991,6 +1000,7 @@ sync_folder() {
             fi
         fi
     fi
+
 
     # Step 2: Dry run
     if [[ "$DRY_RUN" == true ]]; then
@@ -1139,6 +1149,7 @@ main() {
         for drift_pname in "${PROFILE_NAMES[@]}"; do
             [[ -n "$TARGET_PROFILE" && "$drift_pname" != "$TARGET_PROFILE" ]] && continue
 
+            drift_pid=$(find_profile_id "$ALL_PROFILES" "$drift_pname")
             if [[ -z "$drift_pid" || "$drift_pid" == "null" ]]; then
                 log "  ERROR: Profile '$drift_pname' not found"
                 check_error=true; continue
