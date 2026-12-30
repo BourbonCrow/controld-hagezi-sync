@@ -22,7 +22,8 @@ Automatically sync HaGeZi DNS blocklists to your ControlD profiles via the Contr
 | **Profile targeting** | By **name** (resolves via API) | By **ID** (comma-separated) | By **ID** (comma-separated) | By **ID** (single per run) |
 | **Per-profile folder sets** | ✅ Yes (flexible, different combos per profile) | ❌ No (same lists for all) | ❌ No (same lists for all) | ❌ No (one group per run) |
 | **Dry-run / CLI** | ✅ Yes (`--dry-run`, `--profile`, many flags) | ❌ No | ❌ No (binary + Makefile) | ✅ Yes (CLI-focused) |
-| **Smart change detection + Atomic swaps + Rollback** | ✅ **Strong** (persistent content `cmp` cache, 2-hour checker, rename/import/cleanup or full rollback; ControlD drift detection; self-healing validation on every run) | ⚠️ Partial (in-memory cache per run; delete-then-recreate) | ✅ Strong (workflow cache + release check; delete-then-recreate) | ⚠️ Basic (always re-imports; delete-then-recreate) |
+| **Smart change detection + Atomic swaps + Rollback** | ✅ **Strong** (persistent content `cmp` cache, 2-hour checker, rename/import/cleanup or full rollback; ControlD drift detection; self-healing validation on every sync run
+) | ⚠️ Partial (in-memory cache per run; delete-then-recreate) | ✅ Strong (workflow cache + release check; delete-then-recreate) | ⚠️ Basic (always re-imports; delete-then-recreate) |
 | **Mirror fallback (GitHub outage)** | ✅ **Yes** (auto-fallback to `dnsbunker.org` mirror on 404; `Last-Modified` or `cmp`-based freshness; HTML directory listing for `--list-hagezi`) | ❌ No | ❌ No | ❌ No |
 | **Post-import validation + Large list support** | ✅ **Yes** (polls rule counts + retries; file-based upload bypasses ARG_MAX) | ❌ No | ⚠️ Basic (success logging) | ❌ No |
 | **List discovery + Freshness report** | ✅ Yes (`--list-hagezi`; detailed + GA summary) | ❌ No | ✅ Yes (`make list`; basic GA summary) | ❌ No |
@@ -36,27 +37,23 @@ Automatically sync HaGeZi DNS blocklists to your ControlD profiles via the Contr
 ## What it does
 
 - **Downloads** the latest HaGeZi blocklist folder definitions (JSON)
-- **Content-aware caching** — compares downloaded JSON against a persistent cache. If unchanged, skips all ControlD API calls entirely (zero-cost no-op syncs)
+- **Content-aware caching** — compares downloaded JSON against a persistent cache. Unchanged folders are only validated, not re-imported
 - **2-hour change detection + drift detection** — checks upstream HaGeZi changes *and* ControlD group existence. Catches manual deletions even when upstream hasn't changed
-- **Atomic server-side swaps** — renames existing group to a truncated `_OLD` suffix (fits ControlD's 32-character limit), imports new definition in one shot, then deletes the old. If import fails, rolls back by restoring the `_OLD` group. Zero downtime, zero rule loss
+- **Atomic server-side swaps** — renames existing group to a truncated `_OLD` suffix (fits ControlD's 32-character limit), imports new definition in one shot, then deletes the old. If import fails, rolls back by restoring the `_OLD` group. The `_OLD` backup is kept until the import is validated.
 - **Post-import validation** — polls ControlD until rule count matches the source. Retries once on mismatch; rolls back cleanly if still failing
-- **Self-healing on every run** — even "unchanged" folders are validated against ControlD. If a previous import silently failed or a group was manually deleted, it is force-synced automatically
+- **Self-healing on every sync run** — unchanged folders are validated against ControlD and re-imported on a rule count mismatch. Scheduled checks only detect missing or `_OLD` groups
 - **Stale group cleanup** — detects and removes leftover `_OLD` groups from interrupted runs before attempting renames
 - **Large list support** — file-based upload bypasses `ARG_MAX` for blocklists with hundreds of thousands of rules
-- **Automated cleanup** — scheduled workflow-run cleanup keeps your Actions history tidy (retains the latest run, deletes old logs/runs after 30 days or 100 runs)
+- **Automated cleanup** — removes old workflow runs and logs (see Automated cleanup below)
+
 
 ---
 
 ## Quick Start (GitHub Actions)
 
 1. **Fork or use this repo** as a template.
-2. **Copy the config:**
-
-```bash
-cp config.toml.example config.toml
-```
-
-3. **Edit `config.toml`** with your ControlD profile names and desired folder mappings.
+2. **If you forked:** open the **Actions** tab and enable the workflows, including the scheduled one.
+3. **Edit the included `config.toml`** with your ControlD profile names and desired folder mappings.
 
 > ⚠️ **TOML Parser Note:** The built-in parser is intentionally minimal. Keep configs simple: use quoted keys, single-line or multi-line arrays, and basic strings. Avoid escaped quotes inside strings, multi-line literal strings, inline tables, or date/time types. See [TOML Parser Limitations](#toml-parser-limitations) for details.
 
@@ -77,7 +74,7 @@ After each run, check the **Summary** tab on the workflow run page for a clean m
 
 ```bash
 # Clone
-git clone https://github.com/0x11DFE/controld-hagezi-sync.git
+git clone https://github.com/BourbonCrow/controld-hagezi-sync.git
 cd controld-hagezi-sync
 
 # Install dependencies
@@ -85,8 +82,7 @@ cd controld-hagezi-sync
 # macOS: brew install curl jq
 # Termux: pkg install curl jq
 
-# Copy and edit config
-cp config.toml.example config.toml
+# Edit the included config
 vim config.toml # or nano, etc.
 
 # Set your token (or add it to config.toml [settings])
@@ -126,7 +122,7 @@ All behavior is driven by `config.toml`.
 | `[settings]` | `hagezi_mirror_base` | Override the fallback mirror base URL. Default: `https://hagezi-mirror.dnsbunker.org/controld`. Only needed if you host your own mirror. |
 | `[profiles]` | `names` | Array of exact ControlD profile names to sync. |
 | `[folders]` | `"Name"` | Maps a friendly folder name to its HaGeZi JSON URL. |
-| `[profile_folders]` | `` | Array of folder names to sync to that profile. |
+| `[profile_folders]` | `ProfileName` | Array of folder names to sync to that profile. |
 
 ### Example: Adding a new profile
 
@@ -230,9 +226,10 @@ The CI uses a two-job architecture:
    - **Upstream changes:** Has HaGeZi updated any folder JSON?
    - **ControlD drift:** Are all configured groups still present in ControlD? (Catches manual deletions.)
    If either is true, it saves the downloaded content to cache and triggers the `sync` job.
-2. **`sync` job** — Restores the cache from the `check` job (avoiding redundant downloads), then performs the actual ControlD imports.
+2. **`sync` job** — Restores the baseline cache, downloads the lists again, then performs the ControlD imports.
 
-Cache is passed between jobs using distinct keys (`hagezi-content-check-*` → `hagezi-content-sync-*`) to avoid write collisions while ensuring the `sync` job always has fresh data.
+
+The two jobs use distinct cache keys (`hagezi-content-check-*` and `hagezi-content-sync-*`) to avoid write collisions.
 
 > **Note:** The `check` job requires `CONTROLD_API_TOKEN` for drift detection. It is masked automatically in GitHub Actions logs.
 
@@ -240,8 +237,8 @@ Cache is passed between jobs using distinct keys (`hagezi-content-check-*` → `
 
 A separate **`Cleanup workflow runs`** workflow runs on a monthly schedule and after every completed sync (regardless of success or failure). It:
 
-- Deletes logs from the completed sync run (successful runs only)
-- Removes successful workflow runs if they exceed **100 per workflow** (keeps the latest)
+- Deletes logs from the completed sync run (successful scheduled runs only)
+- When there are more than **100 runs in total**, removes all successful runs except the latest of each workflow
 - Removes runs older than **30 days** (applies to both successful and failed runs)
 - Failed runs are **preserved** unless they're older than 30 days
 - Always preserves the **latest run** of each workflow as a sentinel
@@ -307,14 +304,14 @@ A separate **`Cleanup workflow runs`** workflow runs on a monthly schedule and a
 3. Downloads each HaGeZi folder JSON once (cached per run).
 4. **Content-aware change detection** — compares freshly downloaded JSON against a persistent cache using `cmp -s`. If identical, the folder is marked unchanged — but still validated against ControlD before skipping.
 5. **2-hour update checker + drift detection** — `--check-updates` checks both upstream HaGeZi changes and ControlD group existence. If a group was manually deleted but the cache says unchanged, drift is detected and sync is triggered to recreate it.
-6. **Atomic server-side swaps** — renames existing group to a truncated `_OLD` backup name (max 32 chars to fit ControlD limits), imports new definition in one shot, then deletes the old. If import fails, deletes any stray half-imported group and rolls back by restoring the backup. Zero downtime, zero rule loss.
+6. **Atomic server-side swaps** — renames existing group to a truncated `_OLD` backup name (max 32 chars to fit ControlD limits), imports new definition in one shot, then deletes the old. If import fails, deletes any stray half-imported group and rolls back by restoring the backup. The `_OLD` backup is kept until the import is validated.
 7. **Stale group cleanup** — before renaming, checks for leftover `_OLD` backups from interrupted runs and deletes them to prevent name-collision deadlock.
 8. **Post-import validation** — polls ControlD until rule count matches the source. If mismatch persists after scaled timeout, invalidates cache, re-downloads, and retries once. If retry fails, rolls back cleanly.
 9. **Self-healing validation** — even "unchanged" folders are validated on every sync run. If the rule count doesn't exactly match the source, the folder is force-synced. This is intentional: ControlD dedupes rules shared across folders at import time, which can drain or empty a folder (e.g. a subset list vs a combined one), and the re-import pulls its rules back. A leftover `_OLD` backup group (interrupted swap) also forces a sync.
 10. **Large list support** — import payloads are written to a temp file and passed to curl as `@file.json`, bypassing `ARG_MAX`.
 11. **State consistency** — after every `sync_folder` call, the profile's group state is refreshed to prevent cascade desync.
 12. **Name canonicalization** — the config key (friendly name) is used as the canonical ControlD group name, ensuring skip logic, validation lookups, and `_OLD` cleanup all reference the same name.
-13. **Cache commit timing** — the persistent cache (the change-detection baseline) advances only during real sync runs, never during `--check-updates`. If any import fails, the folder's cache entry is invalidated at the end of the run so the next check re-detects the change.
+13. **Cache commit timing** — the change-detection baseline advances only after a successful full sync. Failed folders have their cache entry invalidated so the next run retries them.
 14. **Schema validation** — every downloaded JSON is checked for expected schema (`group.group` string + `rules` array). Invalid payloads fail early.
 15. **Stable-count validation** — for large lists or server-side deduplication, the script accepts a stable rule count (unchanged across multiple polls) even if it doesn't exactly match the source. This prevents infinite delete/import loops.
 16. **Concurrency protection** — CI uses a `concurrency` group to prevent interleaved runs from deleting each other's `_OLD` backup groups.
@@ -368,14 +365,14 @@ It does **not** support:
 - Inline tables
 - Date/time types
 
-**Troubleshooting tip:** If your config parses incorrectly, simplify it. Use plain quoted strings, avoid nested quotes, and stick to single-line or simple multi-line arrays. When in doubt, run `./sync-hagezi.sh --dry-run` to validate parsing without making API calls.
+**Troubleshooting tip:** If your config parses incorrectly, simplify it. Use plain quoted strings, avoid nested quotes, and stick to single-line or simple multi-line arrays. When in doubt, run `./sync-hagezi.sh --dry-run` to validate parsing without changing anything (a token is still required).. 
 
 </details>
 
 <details>
 <summary><b>Known Limitations (click to expand)</b></summary>
 
-- **No rule-level diff:** We don't compare individual rules against the existing folder. If HaGeZi's JSON hasn't changed, we still perform the atomic swap (the rename/import is fast and safe).
+- **No rule-level diff:** Individual rules are not compared. A changed or mismatched folder is re-imported as a whole.
 - **Bash TOML parser:** See TOML Parser Limitations above.
 
 </details>
