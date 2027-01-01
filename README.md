@@ -222,7 +222,7 @@ After the run completes, open the **Summary** tab on the workflow run page to se
 
 The CI uses a two-job architecture:
 
-1. **`check` job** — Runs `--check-updates` every 2 hours. It checks two things:
+1. **`check` job** — Runs `--check-updates` every 6 hours. It checks two things:
    - **Upstream changes:** Has HaGeZi updated any folder JSON?
    - **ControlD drift:** Are all configured groups still present in ControlD? (Catches manual deletions.)
    If either is true, it saves the downloaded content to cache and triggers the `sync` job.
